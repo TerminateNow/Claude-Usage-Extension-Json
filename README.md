@@ -37,6 +37,16 @@ Limitations:
  
 Token calculation is handled either through Anthropic's API (if you provide your key) or via [gpt-tokenizer](https://github.com/niieani/gpt-tokenizer).
 
+## Usage JSON file (desktop app)
+
+The desktop version can write your current 5-hour and 7-day usage limits to a JSON file. The
+file uses the same format as the `rate_limits` part of the JSON that Claude Code passes to its
+status line command. To turn it on, open the tracker's settings and use **Usage JSON file**. It's
+off by default. You can set the folder (default: your home folder) and the file name (default:
+`claude-usage.json`). A missing file is created. The file is refreshed on every message, every 3
+minutes, and whenever the window gets focus. Writing it needs a launcher with the patch in
+[launcher-patch/](launcher-patch/README.md).
+
 ## Privacy
 
 The extension fetches your organization ID from claude.ai to synchronize usage data across devices using Firebase. For full details, see the [privacy policy](PRIVACY.md).

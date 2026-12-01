@@ -37,6 +37,14 @@ async function initElectronReceiver() {
 		});
 	});
 
+	// How the launcher's write of the usage JSON file went (CUT_USAGE_JSON)
+	window.addEventListener('electronUsageJsonWritten', (event) => {
+		chrome.runtime.sendMessage({
+			type: 'usageJsonWritten',
+			result: event.detail
+		});
+	});
+
 	console.log('Electron receiver initialized');
 }
 

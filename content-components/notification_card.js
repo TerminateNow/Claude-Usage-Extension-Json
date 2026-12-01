@@ -101,11 +101,91 @@ function settingsToggle(section, label, checked, onChange = null) {
 	return input;
 }
 
+// A red message under a control for a few seconds, for a value Save refused.
+function showSettingsError(control, text) {
+	const errorMsg = document.createElement('div');
+	errorMsg.className = 'text-sm';
+	errorMsg.style.color = RED_WARNING;
+	errorMsg.style.marginTop = '4px';
+	errorMsg.textContent = text;
+	control.after(errorMsg);
+	setTimeout(() => errorMsg.remove(), 3000);
+}
+
+// A label and text input on one row, for the usage JSON section. The caller places the row.
+function settingsTextRow(id, label, value, placeholder) {
+	const row = document.createElement('div');
+	row.className = 'flex items-center gap-2 text-sm';
+	row.style.marginBottom = '6px';
+
+	const labelEl = document.createElement('label');
+	labelEl.style.whiteSpace = 'nowrap';
+	labelEl.textContent = label;
+
+	const input = createClaudeInput({ type: 'text', placeholder, value: value || '' });
+	input.classList.add('text-sm');
+	input.spellcheck = false;
+	input.style.flex = '1';
+	input.style.minWidth = '0';
+	input.id = id;
+	labelEl.htmlFor = id;
+
+	row.append(labelEl, input);
+	return { row, input };
+}
+
+// Usage JSON export (desktop app): writes the usage limits to a file in the format of Claude Code's
+// status line input. Off by default. Shows how the launcher's last write went, since that is the
+// only way to tell the file is actually being written (an older launcher ignores the request).
+function buildUsageJsonSection(column, settings) {
+	const section = settingsSection(localize('card.section_usage_json'));
+
+	const dir = settingsTextRow('ut-usage-json-dir', localize('card.usage_json_dir'), settings?.dir,
+		localize('card.usage_json_dir_placeholder'));
+	// Not localized on purpose: it's the default file name, the same in every language.
+	const file = settingsTextRow('ut-usage-json-file', localize('card.usage_json_file'), settings?.fileName, 'claude-usage.json');
+
+	const hint = document.createElement('div');
+	hint.className = 'text-xs text-text-400';
+	hint.style.marginBottom = '4px';
+	hint.textContent = localize('card.usage_json_hint');
+
+	const status = document.createElement('div');
+	status.className = 'text-xs text-text-400';
+	status.style.overflowWrap = 'anywhere';
+	const last = settings?.status;
+	if (last?.ok) {
+		status.textContent = localize('card.usage_json_last_ok', {
+			path: last.path || '',
+			time: new Date(last.at).toLocaleString(currentLocale()),
+		});
+	} else if (last) {
+		status.style.color = RED_WARNING;
+		status.textContent = localize('card.usage_json_last_error', { error: last.error || '' });
+	} else if (settings?.enabled) {
+		status.textContent = localize('card.usage_json_no_status');
+	}
+
+	// The fields only mean anything while the export is on.
+	const setFieldsEnabled = (enabled) => {
+		for (const { row, input } of [dir, file]) {
+			input.disabled = !enabled;
+			row.style.opacity = enabled ? '1' : '0.5';
+		}
+	};
+	const toggle = settingsToggle(section, localize('card.usage_json_enabled'), settings?.enabled === true, setFieldsEnabled);
+	setFieldsEnabled(toggle.checked);
+
+	section.append(dir.row, file.row, hint, status);
+	column.appendChild(section);
+	return { toggle, dirInput: dir.input, fileInput: file.input, fileRow: file.row };
+}
+
 // Nothing here persists until Save. Every control holds its value in the DOM, so Cancel discards
 // (the modal is rebuilt from storage on each open), and Save commits the lot and reloads: the
 // reload re-applies everything, instead of each control patching the live UI itself.
 async function showSettingsModal() {
-	const [apiKey, resetEnabled, resetThreshold, extraAgainstLimit, stored, sidebarPrefs, isElectron] = await Promise.all([
+	const [apiKey, resetEnabled, resetThreshold, extraAgainstLimit, stored, sidebarPrefs, isElectron, usageJson] = await Promise.all([
 		sendBackgroundMessage({ type: 'getAPIKey' }),
 		sendBackgroundMessage({ type: 'getResetNotifEnabled' }),
 		sendBackgroundMessage({ type: 'getResetNotifThreshold' }),
@@ -113,6 +193,7 @@ async function showSettingsModal() {
 		browser.storage.local.get(LENGTH_DISPLAY_KEY),
 		getSidebarDisplayPrefs(),
 		sendBackgroundMessage({ type: 'isElectron' }),
+		sendBackgroundMessage({ type: 'getUsageJsonSettings' }),
 	]);
 
 	// Flex rather than grid: each column takes only the width its content needs, and the right
@@ -175,6 +256,9 @@ async function showSettingsModal() {
 	resetSection.appendChild(thresholdRow);
 	leftColumn.appendChild(resetSection);
 
+	// Usage JSON export: desktop app only, since only its launcher can write the file.
+	const usageJsonControls = isElectron ? buildUsageJsonSection(leftColumn, usageJson) : null;
+
 	// Language (shared with every extension using claude-ext-common)
 	const langSection = settingsSection(localize('card.section_language'));
 	const langSelect = createLanguageSelect();
@@ -233,20 +317,22 @@ async function showSettingsModal() {
 	modal.addButton(localize('shared.view_debug_logs'), 'secondary', () => { openDebugLogs(); return false; });
 	modal.addCancel();
 	modal.addConfirm(localize('card.save'), async () => {
+		// Checked before anything is written, so a refused name leaves every setting as it was. The
+		// background's normalizeUsageJsonFileName applies the same rule.
+		const usageJsonFileName = usageJsonControls?.fileInput.value.trim();
+		if (usageJsonControls && (/[/\\]/.test(usageJsonFileName) || usageJsonFileName === '.' || usageJsonFileName === '..')) {
+			showSettingsError(usageJsonControls.fileRow, localize('card.usage_json_invalid_name'));
+			return false; // keep the modal open
+		}
+
 		// The key is the only setting that can fail, and validating it hits the network, so only
 		// touch it when it actually changed.
 		if (apiKeyInput.value !== (apiKey || '')) {
 			const ok = await sendBackgroundMessage({ type: 'setAPIKey', newKey: apiKeyInput.value });
 			if (!ok) {
-				const errorMsg = document.createElement('div');
-				errorMsg.className = 'text-sm';
-				errorMsg.style.color = RED_WARNING;
-				errorMsg.style.marginTop = '4px';
-				errorMsg.textContent = apiKeyInput.value.startsWith('sk-ant')
+				showSettingsError(apiKeyInput, apiKeyInput.value.startsWith('sk-ant')
 					? localize('card.api_key_inactive')
-					: localize('card.api_key_invalid');
-				apiKeyInput.after(errorMsg);
-				setTimeout(() => errorMsg.remove(), 3000);
+					: localize('card.api_key_invalid'));
 				return false; // keep the modal open, and write nothing else
 			}
 		}
@@ -262,6 +348,12 @@ async function showSettingsModal() {
 			sendBackgroundMessage({ type: 'setExtraUsageAgainstLimit', value: extraAgainstLimitBox.checked }),
 			browser.storage.local.set({ [LENGTH_DISPLAY_KEY]: !lengthDisplayBox.checked }),
 			setSidebarDisplayPrefs(newSidebarPrefs),
+			usageJsonControls && sendBackgroundMessage({
+				type: 'setUsageJsonSettings',
+				enabled: usageJsonControls.toggle.checked,
+				dir: usageJsonControls.dirInput.value,
+				fileName: usageJsonFileName,
+			}),
 		]);
 
 		location.reload();

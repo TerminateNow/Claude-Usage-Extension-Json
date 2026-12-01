@@ -92,6 +92,16 @@ Object.assign((globalThis.CLAUDE_EXT_I18N ??= {})['en'] ??= {}, {
 	"card.extra_usage_against_limit": "Measure against monthly spend limit",
 	"card.section_length_display": "Conversation stats",
 	"card.length_display_show": "Show length, cost and messages left",
+	"card.section_usage_json": "Usage JSON file",
+	"card.usage_json_enabled": "Write usage limits to a JSON file",
+	"card.usage_json_dir": "Folder:",
+	"card.usage_json_dir_placeholder": "Home folder",
+	"card.usage_json_file": "File name:",
+	"card.usage_json_hint": "Same format as Claude Code's status line input (rate_limits). The file is created if it doesn't exist.",
+	"card.usage_json_invalid_name": "Enter just a file name here, without / or \\. The folder goes in the field above.",
+	"card.usage_json_last_ok": "Last written to {path} at {time}",
+	"card.usage_json_last_error": "Last write failed: {error}",
+	"card.usage_json_no_status": "No write confirmed yet. It needs a launcher with usage JSON support.",
 
 	// popup
 	"popup.no_data": "No usage data found. Open claude.ai first (and authorize the extension if necessary).",

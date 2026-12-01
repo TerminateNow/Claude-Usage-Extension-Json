@@ -1,0 +1,120 @@
+diff --git a/resources/injections/generic/wrapper.js b/resources/injections/generic/wrapper.js
+index 84cfd0e..311f0be 100644
+--- a/resources/injections/generic/wrapper.js
++++ b/resources/injections/generic/wrapper.js
+@@ -267,6 +267,12 @@ function setupPolyfills() {
+             }
+             return;
+         }
++
++        // Usage JSON export (Claude Usage Tracker)
++        if (message.startsWith("CUT_USAGE_JSON:")) {
++            writeUsageJson(message.substring("CUT_USAGE_JSON:".length));
++            return;
++        }
+     });
+ 
+     function fireAlarm(name) {
+@@ -324,6 +330,102 @@ function setupPolyfills() {
+     });
+ }
+ 
++// ================================================================
++// Usage JSON export (Claude Usage Tracker)
++// ================================================================
++// The tracker sends its usage limits in the shape of Claude Code's status line input
++// ({"rate_limits":{"five_hour":{...},"seven_day":{...}}}), and this writes them to the file
++// picked in its settings. Any script on the claude.ai page can console.log, so the message is
++// untrusted: it can only ever set the rate_limits key of a .json file, with numbers rebuilt
++// here, never write content of its own. Other keys of an existing file are kept, and a missing
++// file (or folder) is created.
++const USAGE_JSON_WINDOWS = ["five_hour", "seven_day"];
++
++function sanitizeRateLimits(raw) {
++    const out = {};
++    if (!raw || typeof raw !== "object") return out;
++    for (const key of USAGE_JSON_WINDOWS) {
++        const win = raw[key];
++        if (!win || typeof win !== "object") continue;
++        if (!Number.isFinite(win.used_percentage)) continue;
++        const clean = { used_percentage: win.used_percentage };
++        if (Number.isFinite(win.resets_at)) clean.resets_at = Math.floor(win.resets_at);
++        out[key] = clean;
++    }
++    return out;
++}
++
++// An empty folder means the home folder; "~" and relative folders are taken from it too.
++function resolveUsageJsonPath(dir, fileName) {
++    const home = require("os").homedir();
++    let folder = typeof dir === "string" ? dir.trim() : "";
++    if (!folder || folder === "~") {
++        folder = home;
++    } else if (folder.startsWith("~/") || folder.startsWith("~\\")) {
++        folder = path.join(home, folder.slice(2));
++    } else if (!path.isAbsolute(folder)) {
++        folder = path.join(home, folder);
++    }
++    const name = typeof fileName === "string" ? fileName.trim() : "";
++    if (!name || name !== path.basename(name) || name.includes("/") || name.includes("\\") ||
++        !name.toLowerCase().endsWith(".json")) {
++        throw new Error(`Invalid file name: ${JSON.stringify(name)} (it must end in .json, with no folders)`);
++    }
++    return path.join(folder, name);
++}
++
++function writeUsageJson(payload) {
++    let target = null;
++    try {
++        const data = JSON.parse(payload);
++        target = resolveUsageJsonPath(data.dir, data.fileName);
++        const rateLimits = sanitizeRateLimits(data.rate_limits);
++
++        let doc = {};
++        let existing = null;
++        try {
++            existing = fs.readFileSync(target, "utf8");
++        } catch (err) {
++            if (err.code !== "ENOENT") throw err;
++        }
++        if (existing !== null && existing.trim() !== "") {
++            const parsed = JSON.parse(existing); // not JSON: refuse rather than overwrite it
++            if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
++                throw new Error("The existing file isn't a JSON object, not overwriting it");
++            }
++            doc = parsed;
++        }
++
++        // Claude Code leaves rate_limits out when it knows no window, so do the same.
++        if (Object.keys(rateLimits).length > 0) doc.rate_limits = rateLimits;
++        else delete doc.rate_limits;
++
++        fs.mkdirSync(path.dirname(target), { recursive: true });
++        const content = JSON.stringify(doc);
++        // Through a temporary file, so a reader never sees half a file. If the rename fails
++        // (Windows refuses while another program holds the file open), write in place.
++        const tmp = `${target}.${process.pid}.tmp`;
++        try {
++            fs.writeFileSync(tmp, content);
++            fs.renameSync(tmp, target);
++        } catch (err) {
++            try { fs.rmSync(tmp, { force: true }); } catch {}
++            fs.writeFileSync(target, content);
++        }
++        reportUsageJson({ ok: true, path: target });
++    } catch (err) {
++        console.error("[Node] Usage JSON export failed:", err);
++        reportUsageJson({ ok: false, path: target, error: String((err && err.message) || err) });
++    }
++}
++
++// Tells the tracker how the write went, for the status line in its settings.
++function reportUsageJson(result) {
++    claudeWebContents && claudeWebContents.executeJavaScript(`
++        window.dispatchEvent(new CustomEvent('electronUsageJsonWritten', { detail: ${JSON.stringify(result)} }));
++    `).catch(() => {});
++}
++
+ app.on("browser-window-created", (event, win) => {
+     if (!mainWindow) {
+         mainWindow = win;

@@ -25,7 +25,7 @@ cd "$(dirname "$0")"
 # Not part of the extension: the debug mirrors, dev scripts, the common submodule's
 # tooling and docs, and the Photoshop sources of the icons and store images.
 IGNORE=(
-    "debug/**" "scripts/**" ".github/**" "common/scripts/**" "common/README.md"
+    "debug/**" "scripts/**" ".github/**" "launcher-patch/**" "common/scripts/**" "common/README.md"
     "**/*.psd" "eslint.config.js" "package.json" "package-lock.json"
     "common/eslint.*" "common/package.json" "common/package-lock.json"
 )
