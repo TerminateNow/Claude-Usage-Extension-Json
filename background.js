@@ -10,7 +10,8 @@ import { modelFamilyFromVersion, defaultModelForTier, defaultModelVersionForTier
 import './common/i18n/all.js';
 import './i18n/all.js';
 import './common/i18n/i18n-core.js';
-import { scheduleAlarm, getAlarm, createNotification } from './bg-components/electron-compat.js';
+import { scheduleAlarm, getAlarm, createNotification, writeUsageJsonFile } from './bg-components/electron-compat.js';
+import { USAGE_JSON_KEYS, USAGE_JSON_DEFAULT_FILE_NAME, normalizeUsageJsonFileName, toStatusLineRateLimits } from './bg-components/usage-json.js';
 import { invalidateAccountSettings, invalidateProfileTokens, storeSseUsage, effectiveLeaf } from './bg-components/claude-api.js';
 
 //#region Variable declarations
@@ -233,6 +234,9 @@ async function updateAllTabsWithUsage(usageData = null) {
 
 	// Several tabs commonly share one org; fetch once per org rather than once per tab.
 	const fetchesByOrg = new Map();
+	// The JSON export describes one account: the first data this pushes (in the desktop app, its
+	// one window's).
+	let exported = false;
 
 	for (const tab of tabs) {
 		// One tab failing (org lookup, fetch, or a tab that closed mid-loop) must not cost every
@@ -248,6 +252,11 @@ async function updateAllTabsWithUsage(usageData = null) {
 					fetchesByOrg.set(orgId, api.getUsageData());
 				}
 				data = await fetchesByOrg.get(orgId);
+			}
+
+			if (!exported) {
+				exported = true;
+				exportUsageJson(data).catch(error => Log("warn", "Usage JSON export failed:", error));
 			}
 
 			sendTabMessage(tab.id, {
@@ -408,6 +417,66 @@ messageRegistry.register('getExtraUsageAgainstLimit', () => getStorageValue('ext
 messageRegistry.register('setExtraUsageAgainstLimit', (message) => setStorageValue('extraUsageAgainstLimit', message.value === true));
 
 messageRegistry.register('isElectron', () => isElectron);
+
+// Usage JSON export (Electron only, off by default): see bg-components/usage-json.js.
+async function getUsageJsonSettings() {
+	const [enabled, dir, fileName, status] = await Promise.all([
+		getStorageValue(USAGE_JSON_KEYS.enabled, false),
+		getStorageValue(USAGE_JSON_KEYS.dir, ''),
+		getStorageValue(USAGE_JSON_KEYS.fileName, USAGE_JSON_DEFAULT_FILE_NAME),
+		getStorageValue(USAGE_JSON_KEYS.status, null),
+	]);
+	return { enabled: enabled === true, dir, fileName, status };
+}
+messageRegistry.register(getUsageJsonSettings);
+
+// False (and nothing saved) for a file name that isn't one.
+messageRegistry.register('setUsageJsonSettings', async (message) => {
+	const fileName = normalizeUsageJsonFileName(message.fileName);
+	if (fileName === null) return false;
+	const dir = typeof message.dir === 'string' ? message.dir.trim() : '';
+
+	// The last write's result describes the old file, so drop it once the target moves.
+	const previous = await getUsageJsonSettings();
+	if (previous.dir !== dir || previous.fileName !== fileName) {
+		await removeStorageValue(USAGE_JSON_KEYS.status);
+	}
+	await Promise.all([
+		setStorageValue(USAGE_JSON_KEYS.enabled, message.enabled === true),
+		setStorageValue(USAGE_JSON_KEYS.dir, dir),
+		setStorageValue(USAGE_JSON_KEYS.fileName, fileName),
+	]);
+	return true;
+});
+
+// The launcher's report on a write (electron_reciever.js relays it), shown in the settings.
+messageRegistry.register('usageJsonWritten', async (message) => {
+	const result = message.result || {};
+	const status = {
+		ok: result.ok === true,
+		path: typeof result.path === 'string' ? result.path : null,
+		error: typeof result.error === 'string' ? result.error : null,
+		at: Date.now(),
+	};
+	if (status.ok) await Log("Usage JSON written to", status.path);
+	else await Log("warn", "Usage JSON write failed:", status.path, status.error);
+	await setStorageValue(USAGE_JSON_KEYS.status, status);
+	return true;
+});
+
+// Writes the limits to the JSON file if the export is on. Every usage push goes through
+// updateAllTabsWithUsage (messages, Claude Code sends, the 3-minute heartbeat, window focus), so
+// the file stays as fresh as the sidebar.
+async function exportUsageJson(usageData) {
+	if (!isElectron || !usageData) return;
+	const settings = await getUsageJsonSettings();
+	if (!settings.enabled) return;
+	await writeUsageJsonFile({
+		dir: settings.dir,
+		fileName: settings.fileName,
+		rate_limits: toStatusLineRateLimits(usageData),
+	});
+}
 
 // The content script reports whether we're on Brave (navigator.brave.isBrave()). On Brave we can't
 // read per-container cookies, so claude.ai fetches are proxied through the originating tab instead.

@@ -1,0 +1,105 @@
+# Builds the extension and publishes a GitHub release with its zips. The desktop launcher
+# (TerminateNow/Claude-WebExtension-Launcher) installs the Electron zip from the latest release,
+# but only when that release's version is higher than the installed one.
+#
+# Two ways to start it:
+# - Actions tab -> Release -> Run workflow, with a version (e.g. 6.3.2). It sets that version in
+#   the three manifests, commits it to main and tags it, then builds and releases.
+# - Pushing a tag whose version the manifests already have (git tag v6.3.2 && git push origin
+#   v6.3.2). It builds and releases that commit.
+#
+# The release notes are update_patchnotes.txt, which the extension also shows in its "updated"
+# card, so write them before releasing. The build stops if the common/ submodule is behind
+# lugia19/claude-ext-common's main (common/scripts/check-common.js): bump it first.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, e.g. 6.3.2 (higher than the current one)"
+        required: true
+  push:
+    tags: ["v*"]
+
+# One release at a time; a second one waits rather than cancelling the first.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # push the version commit and tag, create the release
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install web-ext
+        run: npm install --global web-ext@10.8.0
+
+      - name: Set the version (Run workflow)
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::Run this from main (it commits the version there)."
+            exit 1
+          fi
+          VERSION="${VERSION#v}"
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::'$VERSION' isn't a version like 6.3.2."
+            exit 1
+          fi
+          CURRENT=$(node -p "require('./manifest_electron.json').version")
+          if [ "$(printf '%s\n%s\n' "$CURRENT" "$VERSION" | sort -V | tail -n1)" != "$VERSION" ] || [ "$CURRENT" = "$VERSION" ]; then
+            echo "::error::$VERSION isn't higher than the current version $CURRENT."
+            exit 1
+          fi
+          if git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" >/dev/null; then
+            echo "::error::The tag v$VERSION already exists."
+            exit 1
+          fi
+          # Only the "version" line changes, so the manifests keep their formatting.
+          for f in manifest_chrome.json manifest_firefox.json manifest_electron.json; do
+            sed -i -E "0,/\"version\": \"[^\"]*\"/s//\"version\": \"$VERSION\"/" "$f"
+          done
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "chore: release $VERSION"
+          git tag "v$VERSION"
+          # Pushes made with this token start no other workflow, so the tag doesn't run this twice.
+          git push origin HEAD:main "v$VERSION"
+          echo "TAG=v$VERSION" >> "$GITHUB_ENV"
+
+      - name: Check the tag matches the manifests (tag push)
+        if: github.event_name == 'push'
+        run: |
+          for f in manifest_chrome.json manifest_firefox.json manifest_electron.json; do
+            V=$(node -p "require('./$f').version")
+            if [ "v$V" != "$GITHUB_REF_NAME" ]; then
+              echo "::error::$f has version $V, but the tag is $GITHUB_REF_NAME."
+              exit 1
+            fi
+          done
+          echo "TAG=$GITHUB_REF_NAME" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: bash build.sh
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" web-ext-artifacts/*.zip --clobber
+          else
+            gh release create "$TAG" web-ext-artifacts/*.zip --title "$TAG" --notes-file update_patchnotes.txt
+          fi
