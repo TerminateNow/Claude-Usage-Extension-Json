@@ -3,8 +3,9 @@
 // reads `.rate_limits` from that input can read this file too.
 //
 // The extension can't touch the disk in the desktop app. It hands the data to the launcher, whose
-// Node side does the write (see launcher-patch/README.md), and the launcher reports back how it
-// went (electronUsageJsonWritten -> 'usageJsonWritten').
+// Node side does the write (CUT_USAGE_JSON in TerminateNow/Claude-WebExtension-Launcher's
+// resources/injections/generic/wrapper.js), and the launcher reports back how it went
+// (electronUsageJsonWritten -> 'usageJsonWritten').
 
 export const USAGE_JSON_DEFAULT_FILE_NAME = 'claude-usage.json';
 

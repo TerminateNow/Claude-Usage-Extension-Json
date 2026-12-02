@@ -44,8 +44,12 @@ file uses the same format as the `rate_limits` part of the JSON that Claude Code
 status line command. To turn it on, open the tracker's settings and use **Usage JSON file**. It's
 off by default. You can set the folder (default: your home folder) and the file name (default:
 `claude-usage.json`). A missing file is created. The file is refreshed on every message, every 3
-minutes, and whenever the window gets focus. Writing it needs a launcher with the patch in
-[launcher-patch/](launcher-patch/README.md).
+minutes, and whenever the window gets focus.
+
+An extension can't write files in the desktop app, so the launcher does the write. This needs
+[TerminateNow/Claude-WebExtension-Launcher](https://github.com/TerminateNow/Claude-WebExtension-Launcher),
+which handles the tracker's `CUT_USAGE_JSON` message. With the upstream launcher, the setting does
+nothing, and the settings show "No write confirmed yet".
 
 ## Privacy
 
