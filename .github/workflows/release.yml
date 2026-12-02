@@ -3,8 +3,9 @@
 # but only when that release's version is higher than the installed one.
 #
 # Two ways to start it:
-# - Actions tab -> Release -> Run workflow, with a version (e.g. 6.3.2). It sets that version in
-#   the three manifests, commits it to main and tags it, then builds and releases.
+# - Actions tab -> Release -> Run workflow, with a version (e.g. 6.3.2). A higher version is set
+#   in the three manifests and committed to main; the version they already have is released as
+#   it is, if it has no tag yet. Either way it's tagged, built and released.
 # - Pushing a tag whose version the manifests already have (git tag v6.3.2 && git push origin
 #   v6.3.2). It builds and releases that commit.
 #
@@ -58,25 +59,30 @@ jobs:
             echo "::error::'$VERSION' isn't a version like 6.3.2."
             exit 1
           fi
-          CURRENT=$(node -p "require('./manifest_electron.json').version")
-          if [ "$(printf '%s\n%s\n' "$CURRENT" "$VERSION" | sort -V | tail -n1)" != "$VERSION" ] || [ "$CURRENT" = "$VERSION" ]; then
-            echo "::error::$VERSION isn't higher than the current version $CURRENT."
-            exit 1
-          fi
           if git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" >/dev/null; then
             echo "::error::The tag v$VERSION already exists."
             exit 1
           fi
-          # Only the "version" line changes, so the manifests keep their formatting.
-          for f in manifest_chrome.json manifest_firefox.json manifest_electron.json; do
-            sed -i -E "0,/\"version\": \"[^\"]*\"/s//\"version\": \"$VERSION\"/" "$f"
-          done
+          # The version the manifests already have (not released yet), or a higher one.
+          CURRENT=$(node -p "require('./manifest_electron.json').version")
+          if [ "$(printf '%s\n%s\n' "$CURRENT" "$VERSION" | sort -V | tail -n1)" != "$VERSION" ]; then
+            echo "::error::$VERSION is lower than the current version $CURRENT."
+            exit 1
+          fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -am "chore: release $VERSION"
+          PUSH="v$VERSION"
+          if [ "$CURRENT" != "$VERSION" ]; then
+            # Only the "version" line changes, so the manifests keep their formatting.
+            for f in manifest_chrome.json manifest_firefox.json manifest_electron.json; do
+              sed -i -E "0,/\"version\": \"[^\"]*\"/s//\"version\": \"$VERSION\"/" "$f"
+            done
+            git commit -am "chore: release $VERSION"
+            PUSH="HEAD:main v$VERSION"
+          fi
           git tag "v$VERSION"
           # Pushes made with this token start no other workflow, so the tag doesn't run this twice.
-          git push origin HEAD:main "v$VERSION"
+          git push origin $PUSH
           echo "TAG=v$VERSION" >> "$GITHUB_ENV"
 
       - name: Check the tag matches the manifests (tag push)
