@@ -49,7 +49,8 @@ const PAGE_HELPERS = `
 		}
 		return out;
 	};
-	const isVisible = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+	// Sized and shown. The #190 layout keeps the old page mounted underneath, visibility: hidden.
+	const isVisible = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && el.checkVisibility({ visibilityProperty: true }); };
 	const fail = (reason, el) => ({ pass: false, reason, context: el ? chainOf(el) : null });
 	const PASS = { pass: true };
 `;
@@ -103,11 +104,11 @@ const checks = {
 	})()`,
 
 	sidebar: `(() => { ${PAGE_HELPERS}
-		const sidebar = document.querySelector('aside.dframe-sidebar') || document.querySelector('nav');
+		const sidebar = document.querySelector('.dframe-sidebar') || document.querySelector('nav');
 		const el = document.querySelector('.ut-usage-sidebar');
 		if (!el) return fail('not mounted', sidebar?.querySelector('a[href]') || sidebar);
-		if (!el.closest('aside.dframe-sidebar, nav')) return fail('mounted outside the sidebar', el);
-		if (!isVisible(el)) return fail('mounted but not visible (zero size)', el);
+		if (!el.closest('.dframe-sidebar, nav')) return fail('mounted outside the sidebar', el);
+		if (!isVisible(el)) return fail('mounted but not visible (zero size or hidden)', el);
 		const rows = [...el.querySelectorAll('.ut-limit-row')];
 		if (!rows.some(r => /\\d+%/.test(r.innerText))) return fail('no limit row shows a percentage (' + rows.length + ' rows)', el);
 		return PASS;
@@ -117,10 +118,11 @@ const checks = {
 		const input = document.querySelector(${JSON.stringify(INPUT_SELECTOR)});
 		const line = document.getElementById('ut-chat-stat-line');
 		if (!line || !line.isConnected) return fail('not mounted', input);
-		const box = input.closest('.rounded-composer, .bg-surface-3');
-		if (!box) return fail('composer box not found around the input (rounded-composer / bg-surface-3)', input);
+		// The issue #190 layout variant hashes the composer's classes; its box is the input's fieldset.
+		const box = input.closest('.rounded-composer, .bg-surface-3') || input.closest('fieldset');
+		if (!box) return fail('composer box not found around the input (rounded-composer / bg-surface-3 / fieldset)', input);
 		if (!box.contains(line)) return fail('mounted outside the composer box', line);
-		if (!isVisible(line)) return fail('mounted but not visible (zero size)', line);
+		if (!isVisible(line)) return fail('mounted but not visible (zero size or hidden)', line);
 		const lr = line.getBoundingClientRect(), ir = input.getBoundingClientRect();
 		if (lr.top < ir.bottom - 2) return fail('not below the input (line top ' + Math.round(lr.top) + ', input bottom ' + Math.round(ir.bottom) + ')', line);
 		if (lr.bottom > innerHeight + 1 || lr.top < 0) return fail('outside the viewport (top ' + Math.round(lr.top) + ', viewport ' + innerHeight + ')', line);
@@ -132,7 +134,7 @@ const checks = {
 		const el = document.querySelector('.ut-title-stats');
 		const title = document.querySelector('[data-testid="session-title-split"], [data-testid="chat-title-split"]');
 		if (!el || !el.isConnected) return fail('not mounted', title);
-		if (!isVisible(el)) return fail('mounted but not visible (zero size)', el);
+		if (!isVisible(el)) return fail('mounted but not visible (zero size or hidden)', el);
 		const r = el.getBoundingClientRect();
 		if (r.top > 200) return fail('not near the top of the page (top ' + Math.round(r.top) + ')', el);
 		const numbers = el.innerText.match(/\\d[\\d.,]*/g) || [];
@@ -149,7 +151,11 @@ const checks = {
 		const layout = LayoutManager.detectLayout();
 		if (!layout) return fail('no layout matched ' + location.href, near);
 		if (!layout.anchors.titleArea) return fail('layout ' + layout.name + ' has no titleArea anchor', near);
-		if (!layout.anchors.titleArea()) return fail('layout ' + layout.name + ': titleArea anchor not found', near);
+		const anchor = layout.anchors.titleArea();
+		if (!anchor) return fail('layout ' + layout.name + ': titleArea anchor not found', near);
+		// An old selector can still find its anchor in the #190 layout's hidden copy of the old page.
+		const target = anchor.insertAfter || anchor.referenceNode || anchor.parent;
+		if (!isVisible(target)) return fail('layout ' + layout.name + ': titleArea anchor is hidden', target);
 		return PASS;
 	})()`,
 };
