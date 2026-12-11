@@ -1,4 +1,4 @@
-# Daily: merges lugia19/Claude-Usage-Extension's new commits into this fork's main, and releases
+# Once a day: merges lugia19/Claude-Usage-Extension's new commits into this fork's main, and releases
 # when they bring a new version, so the desktop launcher (which installs this fork's latest
 # release) gets upstream fixes without anyone clicking "Sync fork" and "Run workflow".
 #
@@ -16,24 +16,60 @@
 # Also stops if upstream ever changes a workflow file: this job's token can't push those.
 # GitHub turns scheduled workflows off after 60 days without commits to the repository and emails
 # first; re-enable it from the Actions tab.
+#
+# GitHub sometimes delays scheduled runs or drops them, so the schedule fires hourly from 05:41 to
+# 16:41 UTC. Only the day's first run that gets a runner syncs: later ones see it and stop at once.
 name: Sync upstream
 
 on:
   schedule:
-    - cron: "41 5 * * *" # daily, 05:41 UTC
+    - cron: "41 5-16 * * *" # hourly 05:41-16:41 UTC; the first that runs syncs, the rest skip
   workflow_dispatch:
-
-# Shares release.yml's group, so a sync never runs while a release does.
-concurrency:
-  group: release
-  cancel-in-progress: false
 
 env:
   UPSTREAM: https://github.com/lugia19/Claude-Usage-Extension.git
 
 jobs:
-  sync:
+  # Scheduled runs: skip when an earlier scheduled run today already got going (still running,
+  # or finished, synced or failed). A run that never got a runner, or was cancelled, doesn't
+  # count, so the next hour tries again. A failed sync isn't retried until tomorrow, so it
+  # emails once a day. Manual runs always sync.
+  gate:
     runs-on: ubuntu-latest
+    permissions:
+      actions: read # list this workflow's earlier runs
+    outputs:
+      sync: ${{ steps.check.outputs.sync }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != schedule ]; then
+            echo "sync=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          TODAY=$(date -u +%F)
+          EARLIER=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/sync-upstream.yml/runs?event=schedule&created=>=$TODAY&per_page=100" \
+            --jq "[.workflow_runs[] | select(.run_number < $GITHUB_RUN_NUMBER)
+                   | select(.status == \"in_progress\"
+                            or (.status == \"completed\" and (.conclusion == \"success\" or .conclusion == \"failure\")))
+                   | .html_url] | first // empty")
+          if [ -n "$EARLIER" ]; then
+            echo "Today's sync already ran: $EARLIER" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "sync=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "sync=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  sync:
+    needs: gate
+    if: needs.gate.outputs.sync == 'true'
+    runs-on: ubuntu-latest
+    # Shares release.yml's group, so a sync never runs while a release does.
+    concurrency:
+      group: release
+      cancel-in-progress: false
     permissions:
       contents: write # push the merge to main, tag and create the release
     steps:

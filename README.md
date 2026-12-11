@@ -53,7 +53,7 @@ nothing, and the settings show "No write confirmed yet".
 
 ## Staying in sync with the original (this fork)
 
-The **Sync upstream** workflow (`.github/workflows/sync-upstream.yml`) runs every day. It merges new commits from [lugia19/Claude-Usage-Extension](https://github.com/lugia19/Claude-Usage-Extension) into `main`, builds, and pushes only if both succeed. When the merged commits bring a new version, it also publishes the release the launcher installs. If the merge conflicts or the build fails, nothing is pushed, the run fails, and GitHub emails you: merge by hand, then release with **Actions → Release → Run workflow**. You can also start it from **Actions → Sync upstream → Run workflow**.
+The **Sync upstream** workflow (`.github/workflows/sync-upstream.yml`) runs once a day, at 05:41 UTC. If GitHub delays or drops that run, it tries again every hour until 16:41 UTC. It merges new commits from [lugia19/Claude-Usage-Extension](https://github.com/lugia19/Claude-Usage-Extension) into `main`, builds, and pushes only if both succeed. When the merged commits bring a new version, it also publishes the release the launcher installs. If the merge conflicts or the build fails, nothing is pushed, the run fails, and GitHub emails you: merge by hand, then release with **Actions → Release → Run workflow**. You can also start it from **Actions → Sync upstream → Run workflow**.
 
 ## Privacy
 
