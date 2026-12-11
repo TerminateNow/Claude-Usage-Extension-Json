@@ -1,0 +1,116 @@
+# Daily: merges lugia19/Claude-Usage-Extension's new commits into this fork's main, and releases
+# when they bring a new version, so the desktop launcher (which installs this fork's latest
+# release) gets upstream fixes without anyone clicking "Sync fork" and "Run workflow".
+#
+# 1. Nothing new upstream: stop.
+# 2. Merge upstream/main into main (a merge commit, like "Sync fork", so later syncs only bring
+#    what's new). A conflict stops the run before anything is pushed.
+# 3. Build (build.sh also checks common/ and the i18n bundle). A failed build stops the run
+#    before anything is pushed.
+# 4. Push the merge to main.
+# 5. If the manifests now have a version higher than this fork's latest release, tag it and
+#    publish a release with the zips (notes from update_patchnotes.txt), like release.yml.
+#
+# A stopped run fails, and GitHub emails a failed scheduled run to whoever last changed the
+# schedule: then merge by hand ("Sync fork" on GitHub, or locally) and release with release.yml.
+# Also stops if upstream ever changes a workflow file: this job's token can't push those.
+# GitHub turns scheduled workflows off after 60 days without commits to the repository and emails
+# first; re-enable it from the Actions tab.
+name: Sync upstream
+
+on:
+  schedule:
+    - cron: "41 5 * * *" # daily, 05:41 UTC
+  workflow_dispatch:
+
+# Shares release.yml's group, so a sync never runs while a release does.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  UPSTREAM: https://github.com/lugia19/Claude-Usage-Extension.git
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # push the merge to main, tag and create the release
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0 # the merge needs the history both sides share
+          submodules: true
+
+      - name: Merge upstream
+        id: merge
+        run: |
+          git remote add upstream "$UPSTREAM"
+          git fetch --quiet upstream main
+          if git merge-base --is-ancestor upstream/main HEAD; then
+            echo "Nothing new upstream." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "new=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "New upstream commits:" >> "$GITHUB_STEP_SUMMARY"
+          git log --oneline HEAD..upstream/main | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          BEFORE=$(git rev-parse HEAD)
+          if ! git merge --no-edit -m "Merge lugia19/Claude-Usage-Extension main" upstream/main; then
+            {
+              echo
+              echo "**The merge conflicts, nothing was pushed.** Merge by hand. Conflicting files:"
+              git diff --name-only --diff-filter=U | sed 's/^/- /'
+            } >> "$GITHUB_STEP_SUMMARY"
+            git merge --abort
+            exit 1
+          fi
+          if ! git diff --quiet "$BEFORE" HEAD -- .github/workflows; then
+            echo "**Upstream changed a workflow file, which this job can't push.** Merge by hand." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          # The merge can move the common/ submodule's pin.
+          git submodule update --init --quiet
+          echo "new=true" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@v4
+        if: steps.merge.outputs.new == 'true'
+        with:
+          node-version: 22
+
+      - name: Build
+        if: steps.merge.outputs.new == 'true'
+        run: |
+          npm install --global web-ext@10.8.0
+          if ! bash build.sh; then
+            echo "**The merged code doesn't build, nothing was pushed.** See the Build step's log." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+      - name: Push the merge
+        if: steps.merge.outputs.new == 'true'
+        run: |
+          git push origin HEAD:main
+          echo "Merged into main." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Release a new version
+        if: steps.merge.outputs.new == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(node -p "require('./manifest_electron.json').version")
+          LATEST=$(gh release view --json tagName --jq .tagName 2>/dev/null || echo v0)
+          LATEST="${LATEST#v}"
+          if git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" >/dev/null \
+            || [ "$(printf '%s\n%s\n' "$LATEST" "$VERSION" | sort -V | tail -n1)" != "$VERSION" ] \
+            || [ "$LATEST" = "$VERSION" ]; then
+            echo "Version $VERSION isn't new (latest release: $LATEST), no release." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git tag "v$VERSION"
+          git push origin "v$VERSION"
+          gh release create "v$VERSION" web-ext-artifacts/*.zip --title "v$VERSION" --notes-file update_patchnotes.txt
+          echo "Released v$VERSION." >> "$GITHUB_STEP_SUMMARY"
