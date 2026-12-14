@@ -1,15 +1,14 @@
-# Once a day: merges lugia19/Claude-Usage-Extension's new commits into this fork's main, and releases
-# when they bring a new version, so the desktop launcher (which installs this fork's latest
-# release) gets upstream fixes without anyone clicking "Sync fork" and "Run workflow".
+# Merges lugia19/Claude-Usage-Extension's new commits into this fork's main, and releases when
+# they bring a new version, so the desktop launcher (which installs this fork's latest release)
+# gets upstream fixes without anyone clicking "Sync fork" and "Run workflow".
 #
-# 1. Nothing new upstream: stop.
-# 2. Merge upstream/main into main (a merge commit, like "Sync fork", so later syncs only bring
+# 1. Merge upstream/main into main (a merge commit, like "Sync fork", so later syncs only bring
 #    what's new). A conflict stops the run before anything is pushed.
-# 3. Build (build.sh also checks common/ and the i18n bundle). A failed build stops the run
-#    before anything is pushed.
-# 4. Push the merge to main.
-# 5. If the manifests now have a version higher than this fork's latest release, tag it and
-#    publish a release with the zips (notes from update_patchnotes.txt), like release.yml.
+# 2. Build. A failed build stops the run before anything is pushed.
+# 3. Push the merge to main.
+# 4. If main now has upstream's version and this fork hasn't released it, tag it and publish a
+#    release with the zips (notes from update_patchnotes.txt), like release.yml. This also
+#    catches up on a release an earlier run merged but couldn't publish.
 #
 # A stopped run fails, and GitHub emails a failed scheduled run to whoever last changed the
 # schedule: then merge by hand ("Sync fork" on GitHub, or locally) and release with release.yml.
@@ -17,46 +16,49 @@
 # GitHub turns scheduled workflows off after 60 days without commits to the repository and emails
 # first; re-enable it from the Actions tab.
 #
-# GitHub sometimes delays scheduled runs or drops them, so the schedule fires hourly from 05:41 to
-# 16:41 UTC. Only the day's first run that gets a runner syncs: later ones see it and stop at once.
+# GitHub delays scheduled runs by hours or drops them, so the schedule fires hourly. Once nothing
+# is new, a run takes seconds. A failure isn't retried hourly (one email, not twelve): the gate job
+# skips scheduled runs while upstream's main and this fork's main are both what they were when it
+# failed. A new upstream commit, a push to main, a week passing, or a manual run tries again.
 name: Sync upstream
 
 on:
   schedule:
-    - cron: "41 5-16 * * *" # hourly 05:41-16:41 UTC; the first that runs syncs, the rest skip
+    - cron: "41 5-16 * * *" # hourly 05:41-16:41 UTC
   workflow_dispatch:
 
 env:
   UPSTREAM: https://github.com/lugia19/Claude-Usage-Extension.git
 
 jobs:
-  # Scheduled runs: skip when an earlier scheduled run today already got going (still running,
-  # or finished, synced or failed). A run that never got a runner, or was cancelled, doesn't
-  # count, so the next hour tries again. A failed sync isn't retried until tomorrow, so it
-  # emails once a day. Manual runs always sync.
   gate:
     runs-on: ubuntu-latest
     permissions:
-      actions: read # list this workflow's earlier runs
+      actions: read # look for this workflow's "sync failed" markers
     outputs:
       sync: ${{ steps.check.outputs.sync }}
+      failed-marker: ${{ steps.check.outputs.failed-marker }}
     steps:
       - id: check
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [ "$GITHUB_EVENT_NAME" != schedule ]; then
-            echo "sync=true" >> "$GITHUB_OUTPUT"
-            exit 0
+          UPSTREAM_SHA=$(git ls-remote "$UPSTREAM" refs/heads/main | cut -f1)
+          # Names the two commits a failed sync tried to merge (upstream's main into this main).
+          MARKER="sync-failed-${UPSTREAM_SHA:0:12}-${GITHUB_SHA:0:12}"
+          echo "failed-marker=$MARKER" >> "$GITHUB_OUTPUT"
+          FAILED_RUN=""
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            FAILED_RUN=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$MARKER&per_page=10" \
+              --jq '[.artifacts[] | select(.expired | not)][0].workflow_run.id // empty')
           fi
-          TODAY=$(date -u +%F)
-          EARLIER=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/sync-upstream.yml/runs?event=schedule&created=>=$TODAY&per_page=100" \
-            --jq "[.workflow_runs[] | select(.run_number < $GITHUB_RUN_NUMBER)
-                   | select(.status == \"in_progress\"
-                            or (.status == \"completed\" and (.conclusion == \"success\" or .conclusion == \"failure\")))
-                   | .html_url] | first // empty")
-          if [ -n "$EARLIER" ]; then
-            echo "Today's sync already ran: $EARLIER" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ -n "$FAILED_RUN" ]; then
+            {
+              echo "A sync of these same commits already failed, so this run skips it:"
+              echo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$FAILED_RUN"
+              echo
+              echo "Fix it and push to main, or start Sync upstream by hand, to try again."
+            } | tee -a "$GITHUB_STEP_SUMMARY"
             echo "sync=false" >> "$GITHUB_OUTPUT"
           else
             echo "sync=true" >> "$GITHUB_OUTPUT"
@@ -112,15 +114,56 @@ jobs:
           git submodule update --init --quiet
           echo "new=true" >> "$GITHUB_OUTPUT"
 
+      # Releases only upstream's own version, so a version bump made on this fork's main is left
+      # to release.yml.
+      - name: Check for an unreleased upstream version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(git show HEAD:manifest_electron.json | jq -r .version)
+          UPSTREAM_VERSION=$(git show upstream/main:manifest_electron.json | jq -r .version)
+          LATEST=$(gh release view --json tagName --jq .tagName 2>/dev/null || echo v0)
+          LATEST="${LATEST#v}"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          if [ "$VERSION" != "$UPSTREAM_VERSION" ] \
+            || git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" >/dev/null \
+            || [ "$LATEST" = "$VERSION" ] \
+            || [ "$(printf '%s\n%s\n' "$LATEST" "$VERSION" | sort -V | tail -n1)" != "$VERSION" ]; then
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            if [ "${{ steps.merge.outputs.new }}" = true ]; then
+              echo "Version $VERSION isn't a new upstream version (latest release: $LATEST), no release." >> "$GITHUB_STEP_SUMMARY"
+            fi
+          else
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: actions/setup-node@v4
-        if: steps.merge.outputs.new == 'true'
+        if: steps.merge.outputs.new == 'true' || steps.version.outputs.release == 'true'
         with:
           node-version: 22
 
-      - name: Build
-        if: steps.merge.outputs.new == 'true'
+      - name: Install web-ext
+        if: steps.merge.outputs.new == 'true' || steps.version.outputs.release == 'true'
+        run: npm install --global web-ext@10.8.0
+
+      # build.sh runs common/scripts/check-common.js, which also stops the build when lugia19 has
+      # pushed to claude-ext-common after the pinned commit. That guards lugia19's own releases;
+      # this fork builds the commit upstream pinned, so it keeps only the pin check.
+      - name: Check common/ is the pinned commit
+        if: steps.merge.outputs.new == 'true' || steps.version.outputs.release == 'true'
         run: |
-          npm install --global web-ext@10.8.0
+          PIN=$(git ls-tree HEAD common | awk '{print $3}')
+          if [ "$(git -C common rev-parse HEAD)" != "$PIN" ] || [ -n "$(git -C common status --porcelain)" ]; then
+            echo "::error::common/ isn't a clean checkout of the pinned commit $PIN."
+            exit 1
+          fi
+          echo "console.log('[check-common] common/ is the pinned commit ${PIN:0:7} (checked by the workflow).');" \
+            > common/scripts/check-common.js
+
+      - name: Build
+        if: steps.merge.outputs.new == 'true' || steps.version.outputs.release == 'true'
+        run: |
           if ! bash build.sh; then
             echo "**The merged code doesn't build, nothing was pushed.** See the Build step's log." >> "$GITHUB_STEP_SUMMARY"
             exit 1
@@ -132,21 +175,24 @@ jobs:
           git push origin HEAD:main
           echo "Merged into main." >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Release a new version
-        if: steps.merge.outputs.new == 'true'
+      - name: Release the new version
+        if: steps.version.outputs.release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          VERSION=$(node -p "require('./manifest_electron.json').version")
-          LATEST=$(gh release view --json tagName --jq .tagName 2>/dev/null || echo v0)
-          LATEST="${LATEST#v}"
-          if git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" >/dev/null \
-            || [ "$(printf '%s\n%s\n' "$LATEST" "$VERSION" | sort -V | tail -n1)" != "$VERSION" ] \
-            || [ "$LATEST" = "$VERSION" ]; then
-            echo "Version $VERSION isn't new (latest release: $LATEST), no release." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
           git tag "v$VERSION"
           git push origin "v$VERSION"
           gh release create "v$VERSION" web-ext-artifacts/*.zip --title "v$VERSION" --notes-file update_patchnotes.txt
           echo "Released v$VERSION." >> "$GITHUB_STEP_SUMMARY"
+
+      # The gate job skips scheduled runs while this marker exists for the same two commits.
+      - name: Remember the failure
+        if: failure()
+        run: echo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" > "$RUNNER_TEMP/failed-run.txt"
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: ${{ needs.gate.outputs.failed-marker }}
+          path: ${{ runner.temp }}/failed-run.txt
+          retention-days: 7
