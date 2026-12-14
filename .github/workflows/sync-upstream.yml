@@ -74,6 +74,10 @@ jobs:
       cancel-in-progress: false
     permissions:
       contents: write # push the merge to main, tag and create the release
+    env:
+      # gh picks the repository from the git remotes and prefers one named "upstream", which
+      # would make it read (and try to release on) lugia19's repository instead of this one.
+      GH_REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v4
         with:
