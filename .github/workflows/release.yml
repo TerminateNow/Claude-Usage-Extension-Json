@@ -10,8 +10,8 @@
 #   v6.3.2). It builds and releases that commit.
 #
 # The release notes are update_patchnotes.txt, which the extension also shows in its "updated"
-# card, so write them before releasing. The build stops if the common/ submodule is behind
-# lugia19/claude-ext-common's main (common/scripts/check-common.js): bump it first.
+# card, so write them before releasing. It builds the common/ submodule commit upstream pinned,
+# even when lugia19/claude-ext-common's main has moved on since.
 name: Release
 
 on:
@@ -96,6 +96,19 @@ jobs:
             fi
           done
           echo "TAG=$GITHUB_REF_NAME" >> "$GITHUB_ENV"
+
+      # build.sh runs common/scripts/check-common.js, which also stops the build when lugia19 has
+      # pushed to claude-ext-common after the pinned commit. That guards lugia19's own releases;
+      # this fork builds the commit upstream pinned, so it keeps only the pin check.
+      - name: Check common/ is the pinned commit
+        run: |
+          PIN=$(git ls-tree HEAD common | awk '{print $3}')
+          if [ "$(git -C common rev-parse HEAD)" != "$PIN" ] || [ -n "$(git -C common status --porcelain)" ]; then
+            echo "::error::common/ isn't a clean checkout of the pinned commit $PIN."
+            exit 1
+          fi
+          echo "console.log('[check-common] common/ is the pinned commit ${PIN:0:7} (checked by the workflow).');" \
+            > common/scripts/check-common.js
 
       - name: Build
         run: bash build.sh

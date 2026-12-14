@@ -53,7 +53,9 @@ nothing, and the settings show "No write confirmed yet".
 
 ## Staying in sync with the original (this fork)
 
-The **Sync upstream** workflow (`.github/workflows/sync-upstream.yml`) runs once a day, at 05:41 UTC. If GitHub delays or drops that run, it tries again every hour until 16:41 UTC. It merges new commits from [lugia19/Claude-Usage-Extension](https://github.com/lugia19/Claude-Usage-Extension) into `main`, builds, and pushes only if both succeed. When the merged commits bring a new version, it also publishes the release the launcher installs. If the merge conflicts or the build fails, nothing is pushed, the run fails, and GitHub emails you: merge by hand, then release with **Actions → Release → Run workflow**. You can also start it from **Actions → Sync upstream → Run workflow**.
+The **Sync upstream** workflow (`.github/workflows/sync-upstream.yml`) checks every hour from 05:41 to 16:41 UTC. GitHub often runs scheduled workflows hours late or skips them, so it checks more than once a day. When there's nothing new, a check takes seconds. It merges new commits from [lugia19/Claude-Usage-Extension](https://github.com/lugia19/Claude-Usage-Extension) into `main`, builds, and pushes only if both succeed. When the merged commits bring a new upstream version, it also publishes the release the launcher installs. It builds the `common` submodule commit upstream pinned, even if `claude-ext-common` has moved on since. `release.yml` does the same.
+
+If the merge conflicts or the build fails, nothing is pushed, the run fails, and GitHub emails you. Later checks skip the same failed merge, so you get one email, not one an hour. They try again when upstream adds a commit, when you push to `main`, or after a week. To fix it, merge by hand, then release with **Actions → Release → Run workflow**. You can start a sync yourself from **Actions → Sync upstream → Run workflow**, which always tries.
 
 ## Privacy
 
